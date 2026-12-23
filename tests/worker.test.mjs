@@ -1,0 +1,60 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {database} from './d1-adapter.mjs';
+import worker from '../dist/server/index.js';
+const now=new Date().toISOString();
+const sample={id:'cup-1',date:now,brand:'QA Roaster',coffee:'Ethiopia Sidamo',variety:'Heirloom',roast:'Medium',process:'Washed',dose:12,ratio:15,clicks:85,temp:93,water:180,duration:210,flavors:['Fruity'],notes:'QA test'};
+function harness(){
+ const DB=database();const env={DB};
+ async function call(path,user,body,extra={}){
+   const headers={};if(user){headers['oai-authenticated-user-id']=user;headers['oai-authenticated-user-email']=user+'@example.test';headers['x-small-cup-account']=createHash('sha256').update(user).digest('hex')}Object.assign(headers,extra);
+   if(body!==undefined)headers['content-type']='application/json';
+   const r=await worker.fetch(new Request('https://small-cup.test'+path,{method:body===undefined?'GET':'POST',headers,body:body===undefined?undefined:JSON.stringify(body)}),env);
+   return {status:r.status,data:await r.json()}
+ }
+ return {call,DB};
+}
+test('D1 migration loads and API denies unauthenticated access',async()=>{const {call,DB}=harness();assert.equal((await call('/api/state',null)).status,401);assert.equal((await call('/api/sync',null,{entries:[sample],deleted:[]})).status,401);DB.close()});
+test('import, cross-device fetch, deduplication, user isolation',async()=>{const {call,DB}=harness();const payload={entries:[sample],deleted:[],profile:{brand:sample.brand,coffee:sample.coffee,dose:'12'},profileUpdatedAt:0};assert.equal((await call('/api/sync','owner',payload)).status,200);assert.equal((await call('/api/sync','owner',payload)).status,200);const {data}=await call('/api/state','owner');assert.equal(data.entries.length,1);assert.equal(data.entries[0].brand,'QA Roaster');assert.equal(data.entries[0].water,180);assert.equal(data.entries[0].middle,112);assert.equal(data.entries[0].bloom,32);assert.equal(data.profile.coffee,sample.coffee);assert.deepEqual((await call('/api/state','other')).data.entries,[]);assert.equal((await call('/api/state','other')).data.profile,null);DB.close()});
+test('tombstone blocks stale imports and deletion is scoped to user',async()=>{const {call,DB}=harness();await call('/api/sync','owner',{entries:[sample],deleted:[]});await call('/api/sync','other',{entries:[sample],deleted:[]});await call('/api/sync','owner',{entries:[],deleted:[sample.id]});await call('/api/sync','owner',{entries:[sample],deleted:[]});const {data}=await call('/api/state','owner');assert.deepEqual(data.entries,[]);assert.deepEqual(data.deleted,[sample.id]);assert.equal((await call('/api/state','other')).data.entries.length,1);DB.close()});
+test('newer profile wins and legacy migration cannot overwrite',async()=>{const {call,DB}=harness();await call('/api/sync','owner',{entries:[],deleted:[],profile:{brand:'New bag'},profileUpdatedAt:Date.now()-100});await call('/api/sync','owner',{entries:[],deleted:[],profile:{brand:'Legacy'},profileUpdatedAt:0});assert.equal((await call('/api/state','owner')).data.profile.brand,'New bag');DB.close()});
+test('validates payload and rejects cross-origin writes',async()=>{const {call,DB}=harness();assert.equal((await call('/api/sync','owner',{entries:[{...sample,dose:-1}],deleted:[]})).status,400);assert.equal((await call('/api/sync','owner',{entries:[sample],deleted:[]},{origin:'https://external.test','sec-fetch-site':'cross-site'})).status,403);assert.equal((await call('/api/state','owner')).data.entries.length,0);DB.close()});
+test('serves existing app and separate static assets',async()=>{const r=await worker.fetch(new Request('https://small-cup.test/'),{});assert.equal(r.status,200);assert.match(await r.text(),/Get started with ChatGPT/);const js=await worker.fetch(new Request('https://small-cup.test/app.js'),{});assert.equal(js.status,200);assert.match(await js.text(),/\/api\/sync/)});
+
+test('public landing and account-scoped app never expose legacy data to another user',async()=>{
+ const env={LEGACY_OWNER_EMAIL:'owner@example.test'};
+ const home='https://small-cup.test/';
+ const owner=await worker.fetch(new Request(home,{headers:{'oai-authenticated-user-id':'owner','oai-authenticated-user-email':'owner@example.test'}}),env);
+ const other=await worker.fetch(new Request(home,{headers:{'oai-authenticated-user-id':'other','oai-authenticated-user-email':'other@example.test'}}),env);
+ const ownerHtml=await owner.text(),otherHtml=await other.text();
+ assert.match(ownerHtml,/small-cup-legacy" content="true"/);
+ assert.match(otherHtml,/small-cup-legacy" content="false"/);
+ assert.match(ownerHtml,new RegExp(createHash('sha256').update('owner').digest('hex')));
+ assert.doesNotMatch(otherHtml,new RegExp(createHash('sha256').update('owner').digest('hex')));
+ assert.equal(owner.headers.get('cache-control'),'private, no-store');
+ assert.doesNotMatch(ownerHtml,/owner@example.test/);
+});
+test('old browser tab cannot write under another signed-in account',async()=>{
+ const {call,DB}=harness();
+ const result=await call('/api/sync','other',{entries:[sample],deleted:[]},{'x-small-cup-account':createHash('sha256').update('owner').digest('hex')});
+ assert.equal(result.status,409);
+ assert.equal((await call('/api/state','other')).data.entries.length,0);DB.close();
+});
+
+test('SEO for anonymous page; authenticated app cannot be indexed; PNG assets work',async()=>{
+ const home='https://stagon.test/';const anon=await worker.fetch(new Request(home),{});const html=await anon.text();
+ assert.match(html,/Stagon \| V60 Coffee Brew Journal/);assert.match(html,/rel="canonical" href="https:\/\/stagon.test\/"/);
+ assert.match(html,/og:image" content="https:\/\/stagon.test\/social.png"/);assert.match(html,/application\/ld\+json/);assert.doesNotMatch(html,/__SITE_ORIGIN__/);
+ const robots=await worker.fetch(new Request(home+'robots.txt'),{});assert.match(await robots.text(),/Disallow: \/api\//);
+ const sitemap=await worker.fetch(new Request(home+'sitemap.xml'),{});assert.match(await sitemap.text(),/<loc>https:\/\/stagon.test\//);
+ const asset=await worker.fetch(new Request(home+'social.png'),{});assert.equal(asset.headers.get('content-type'),'image/png');const png=new Uint8Array(await asset.arrayBuffer());assert.deepEqual([...png.slice(0,8)],[137,80,78,71,13,10,26,10]);
+ const auth=await worker.fetch(new Request(home,{headers:{'oai-authenticated-user-id':'owner','oai-authenticated-user-email':'owner@example.test'}}),{});assert.equal(auth.headers.get('x-robots-tag'),'noindex, nofollow');assert.match(await auth.text(),/name="robots" content="noindex, nofollow"/)
+});
+
+test('theme and interactive recipe preview are served in both routes',async()=>{
+ const home='https://stagon.test/';const landing=await (await worker.fetch(new Request(home),{})).text();
+ assert.match(landing,/data-theme-toggle/);assert.match(landing,/theme.js\?v=5/);assert.match(landing,/data-demo-dose="12"/);assert.match(landing,/landing.js\?v=5/);
+ const account=await (await worker.fetch(new Request(home,{headers:{'oai-authenticated-user-id':'owner','oai-authenticated-user-email':'owner@example.test'}}),{})).text();assert.match(account,/data-theme-toggle/);assert.doesNotMatch(account,/data-demo-dose/);
+ for(const path of ['theme.js?v=5','landing.js?v=5']){const response=await worker.fetch(new Request(home+path),{});assert.equal(response.status,200);assert.match(response.headers.get('content-type'),/javascript/)}
+});

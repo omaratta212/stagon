@@ -1,0 +1,11 @@
+dist/
+node_modules/
+.openai/hosting.json
+.env
+.env.*
+!.env.example
+.wrangler/
+.DS_Store
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
