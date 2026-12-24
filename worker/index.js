@@ -9,17 +9,21 @@ function validatedEntry(e){
  if(!e||!idValid(e.id)||!text(e.date,32)||!Number.isFinite(Date.parse(e.date))||
  !text(e.brand,80)||!e.brand.trim()||!text(e.coffee,100)||!e.coffee.trim()||
  !text(e.variety,80)||!permittedRoasts.includes(e.roast)||!permittedProcesses.includes(e.process)||
- !number(e.dose,10,30)||!number(e.ratio,12,20,.5)||!number(e.clicks,1,200)||
+ !Brewing.validNumber(e.dose,5,60,.1)||!number(e.ratio,12,20,.5)||!number(e.clicks,1,200)||
  (e.temp!==null&&!number(e.temp,70,100))||
  (e.duration!==null&&!number(e.duration,0,86400))||
  !Array.isArray(e.flavors)||e.flavors.length>6||!e.flavors.every(f=>permittedFlavors.includes(f))||!text(e.notes,1000))return null;
- const water=Math.round(e.dose*e.ratio);
- return {id:e.id,date:new Date(e.date).toISOString(),brand:e.brand,coffee:e.coffee,roast:e.roast,process:e.process,variety:e.variety,dose:e.dose,ratio:e.ratio,clicks:e.clicks,temp:e.temp,water,bloom:Math.round(e.dose*40/15),middle:Math.round(water*140/225),duration:e.duration,flavors:[...new Set(e.flavors)],notes:e.notes};
+ const hasPlan=['pourCount','bloomWait','pourInterval'].some(k=>e[k]!==undefined);
+ if(hasPlan&&!Brewing.planValid(e))return null;
+ const guide=hasPlan?{pourCount:e.pourCount,bloomWait:e.bloomWait,pourInterval:e.pourInterval}:Brewing.DEFAULT_PLAN;
+ const plan=Brewing.makePlan(e.dose,e.ratio,guide);
+ if(!plan)return null;
+ return {id:e.id,date:new Date(e.date).toISOString(),brand:e.brand,coffee:e.coffee,roast:e.roast,process:e.process,variety:e.variety,dose:e.dose,ratio:e.ratio,clicks:e.clicks,temp:e.temp,water:plan.water,bloom:plan.bloom,middle:plan.middle,...(hasPlan?{...guide,pours:plan.pours}:{}),duration:e.duration,flavors:[...new Set(e.flavors)],notes:e.notes};
 }
 function validatedProfile(p){
  if(!p||typeof p!=='object')return null;
  const out={};
- for(const [key,max] of [['brand',80],['coffee',100],['roast',32],['process',32],['variety',80],['dose',16],['ratio',16],['clicks',16],['temperature',16]]){
+ for(const [key,max] of [['brand',80],['coffee',100],['roast',32],['process',32],['variety',80],['dose',16],['ratio',16],['clicks',16],['temperature',16],['pourCount',8],['bloomWait',8],['pourInterval',8]]){
   if(p[key]===undefined)continue;
   if(!text(p[key],max))return null;
   out[key]=p[key]

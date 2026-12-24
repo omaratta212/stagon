@@ -3,8 +3,8 @@
 Stagon (σταγών, Ancient Greek for “a drop”) is a coffee-specific V60 brewing journal. Dial in a small test brew, track the coffee and grind setting, and compare the cups that work.
 
 **Features**
-- Recipe scaling, cumulative pour targets and K-Ultra dial notation
-- Brew stopwatch, flavor tags, tasting notes and repeatable recipes
+- One-tap recent coffees, 5–60 g recipe scaling, direct K-Ultra dial input and click nudges
+- Brew stopwatch, configurable 2–6 pour guidance, bloom/pour timings, flavor tags and repeatable recipes
 - Private, searchable brew history with side-by-side comparison and CSV export
 - Cloudflare D1 (SQLite) persistence with offline local caching and automatic sync
 - Multi-user sign-in, with journal/profile data isolated by authenticated account
@@ -13,6 +13,10 @@ Stagon (σταγών, Ancient Greek for “a drop”) is a coffee-specific V60 b
 ## Appearance
 
 Stagon follows your device’s appearance by default. The theme toggle persists your preference across visits on that browser. The public landing page includes a working sample recipe calculator, feature tour, and FAQ.
+
+## Brew workflow
+
+Choose a recent coffee to restore its roaster, name/origin, roast, process and variety without changing your recipe. Pick a dose preset or enter 5–60 g in 0.1 g steps, set your ratio, and enter K-Ultra notation (e.g. 0.8.5) or adjust one click at a time. Select 2–6 pours including the bloom, and adjust bloom wait and start-to-start intervals. The schedule shows the suggested start time, additional water and cumulative scale target for each pour. New journal entries preserve the planned schedule; old entries are not backfilled with invented timings. Each larger brew needs an appropriately sized dripper and vessel.
 
 ## Architecture
 

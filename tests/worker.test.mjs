@@ -54,7 +54,33 @@ test('SEO for anonymous page; authenticated app cannot be indexed; PNG assets wo
 
 test('theme and interactive recipe preview are served in both routes',async()=>{
  const home='https://stagon.test/';const landing=await (await worker.fetch(new Request(home),{})).text();
- assert.match(landing,/data-theme-toggle/);assert.match(landing,/theme.js\?v=5/);assert.match(landing,/data-demo-dose="12"/);assert.match(landing,/landing.js\?v=5/);
+ assert.match(landing,/data-theme-toggle/);assert.match(landing,/theme.js\?v=6/);assert.match(landing,/data-demo-dose="12"/);assert.match(landing,/landing.js\?v=6/);
  const account=await (await worker.fetch(new Request(home,{headers:{'oai-authenticated-user-id':'owner','oai-authenticated-user-email':'owner@example.test'}}),{})).text();assert.match(account,/data-theme-toggle/);assert.doesNotMatch(account,/data-demo-dose/);
- for(const path of ['theme.js?v=5','landing.js?v=5']){const response=await worker.fetch(new Request(home+path),{});assert.equal(response.status,200);assert.match(response.headers.get('content-type'),/javascript/)}
+ for(const path of ['theme.js?v=6','landing.js?v=6']){const response=await worker.fetch(new Request(home+path),{});assert.equal(response.status,200);assert.match(response.headers.get('content-type'),/javascript/)}
+});
+
+test('33g recipes and customized four-pour guidance persist across devices',async()=>{
+ const {call,DB}=harness();
+ const brew={...sample,id:'large',dose:33,clicks:91,pourCount:4,bloomWait:45,pourInterval:30,pours:[{at:999,target:999,add:999}]};
+ const profile={brand:brew.brand,coffee:brew.coffee,dose:'33',clicks:'91',pourCount:'4',bloomWait:'45',pourInterval:'30'};
+ assert.equal((await call('/api/sync','owner',{entries:[brew],deleted:[],profile,profileUpdatedAt:Date.now()})).status,200);
+ const {data}=await call('/api/state','owner');const e=data.entries[0];
+ assert.equal(e.dose,33);assert.equal(e.water,495);assert.equal(e.clicks,91);assert.deepEqual(e.pours,[{at:0,target:88,add:88},{at:45,target:224,add:136},{at:75,target:359,add:135},{at:105,target:495,add:136}]);assert.equal(data.profile.pourCount,'4');
+ assert.equal((await call('/api/state','other')).data.entries.length,0);DB.close()
+});
+test('legacy brews remain untimed and new doses, pour plans and intervals are validated',async()=>{
+ const {call,DB}=harness();
+ assert.equal((await call('/api/sync','owner',{entries:[sample,{...sample,id:'decimal',dose:33.5,pourCount:3,bloomWait:40,pourInterval:35}],deleted:[]})).status,200);
+ const {data}=await call('/api/state','owner');const legacy=data.entries.find(e=>e.id===sample.id),decimal=data.entries.find(e=>e.id==='decimal');
+ assert.equal(legacy.pours,undefined);assert.equal(legacy.bloom,32);assert.equal(legacy.middle,112);assert.equal(decimal.dose,33.5);assert.equal(decimal.water,503);assert.equal(decimal.pours.at(-1).at,75);
+ for(const patch of [{dose:60.1},{dose:4.9},{dose:33.01},{pourCount:7,bloomWait:45,pourInterval:30},{pourCount:4,bloomWait:10,pourInterval:30},{pourCount:4,bloomWait:45,pourInterval:12}]){
+  assert.equal((await call('/api/sync','owner',{entries:[{...sample,id:'invalid',...patch}],deleted:[]})).status,400)
+ }
+ DB.close()
+});
+test('authenticated app exposes recent coffees, larger presets, editable dial and pour controls',async()=>{
+ const home='https://stagon.test/';const auth=await (await worker.fetch(new Request(home,{headers:{'oai-authenticated-user-id':'owner','oai-authenticated-user-email':'owner@example.test'}}),{})).text();
+ for(const name of ['recentCoffeeList','dialInput','grindFiner','grindCoarser','pourCount','bloomWait','pourInterval','pourList'])assert.ok(auth.includes('id="'+name+'"'));
+ assert.match(auth,/data-dose="33"/);assert.match(auth,/max="60"/);
+ const asset=await worker.fetch(new Request(home+'brewing.js?v=6'),{});assert.equal(asset.status,200);assert.match(await asset.text(),/parseDial/)
 });
