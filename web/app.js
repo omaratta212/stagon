@@ -26,9 +26,13 @@ const existing=read(keys.journal,[]); journal=Array.isArray(existing)?existing:[
 const savedProfile=read(keys.profile,null);
 const profile=savedProfile||{};
 const storedSync=read(keys.sync,null);
-const syncState={known:Array.isArray(storedSync?.known)?storedSync.known:[],pendingDeletes:Array.isArray(storedSync?.pendingDeletes)?storedSync.pendingDeletes:[],profileStamp:storedSync?storedSync.profileStamp??null:savedProfile?0:null};
+const scoreValue=value=>Number.isInteger(value)&&value>=0&&value<=10?value:null;
+const normalizeRating=value=>value===''?null:scoreValue(Number(value));
+const syncState={pendingRatings:Array.isArray(storedSync?.pendingRatings)?storedSync.pendingRatings.filter(r=>r&&typeof r.id==='string'&&(r.rating===null||scoreValue(r.rating)!==null)):[],known:Array.isArray(storedSync?.known)?storedSync.known:[],pendingDeletes:Array.isArray(storedSync?.pendingDeletes)?storedSync.pendingDeletes:[],profileStamp:storedSync?storedSync.profileStamp??null:savedProfile?0:null};
+function applyPendingRatings(entries){const pending=new Map(syncState.pendingRatings.map(r=>[r.id,r.rating]));return entries.map(e=>pending.has(e.id)?{...e,rating:pending.get(e.id)}:e)}
+journal=applyPendingRatings(journal);
 let syncing=false,syncAgain=false,syncTimer=null;
-let lastSavedBrew=null,receiptState=null;
+let lastSavedBrew=null,receiptState=null,lastRatingEdit=null;
 function persistSync(){return write(keys.sync,syncState)}
 function syncIndicator(message,state){$('syncStatus').textContent=message;$('syncStatus').parentElement.dataset.state=state;$('retrySync').hidden=state!=='error'}
 function queueSync(delay=400){clearTimeout(syncTimer);syncTimer=setTimeout(syncNow,delay)}
@@ -45,13 +49,14 @@ async function syncNow(){
  try{
   const known=new Set(syncState.known);
   const deletes=[...syncState.pendingDeletes];
+  const ratings=syncState.pendingRatings.filter(r=>!syncState.pendingDeletes.includes(r.id));
   const deletedSet=new Set(deletes);
   const entries=journal.filter(e=>!known.has(e.id)&&!deletedSet.has(e.id));
   const profileStamp=syncState.profileStamp;
   const profilePayload=profileStamp!==null?read(keys.profile,null):null;
-  const batches=Math.max(Math.ceil(entries.length/40),Math.ceil(deletes.length/40),profilePayload?1:0);
+  const batches=Math.max(Math.ceil(entries.length/40),Math.ceil(deletes.length/40),Math.ceil(ratings.length/40),profilePayload?1:0);
   for(let i=0;i<batches;i++){
-   await api('/api/sync',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({entries:entries.slice(i*40,(i+1)*40),deleted:deletes.slice(i*40,(i+1)*40),profile:i===0?profilePayload:null,profileUpdatedAt:profileStamp})});
+   await api('/api/sync',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({entries:entries.slice(i*40,(i+1)*40),deleted:deletes.slice(i*40,(i+1)*40),ratings:ratings.slice(i*40,(i+1)*40),profile:i===0?profilePayload:null,profileUpdatedAt:profileStamp})});
   }
   const remote=await api('/api/state');
   if(!Array.isArray(remote.entries)||!Array.isArray(remote.deleted))throw new Error('Unexpected journal response');
@@ -60,11 +65,17 @@ async function syncNow(){
   else if(lastSavedBrew&&remote.deleted.includes(lastSavedBrew.id))clearSaveReceipt();
   const pendingDeletes=new Set(syncState.pendingDeletes);
   const localPending=journal.filter(e=>!ack.has(e.id)&&!known.has(e.id)&&!pendingDeletes.has(e.id));
-  journal=[...remote.entries.filter(e=>!pendingDeletes.has(e.id)),...localPending].sort((a,b)=>b.date.localeCompare(a.date));
+  const remoteScores=new Map(remote.entries.map(e=>[e.id,scoreValue(e.rating)]));
+  const tombstones=new Set(remote.deleted);
+  syncState.pendingRatings=syncState.pendingRatings.filter(r=>!tombstones.has(r.id)&&!(remoteScores.has(r.id)&&remoteScores.get(r.id)===r.rating));
+  if(lastRatingEdit&&remoteScores.has(lastRatingEdit.id)&&remoteScores.get(lastRatingEdit.id)===lastRatingEdit.rating){
+   $('ratingJournalStatus').textContent=lastRatingEdit.rating===null?'Score cleared and synced.':'Score synced: '+lastRatingEdit.rating+'/10.';
+   lastRatingEdit=null
+  }
+  journal=applyPendingRatings([...remote.entries.filter(e=>!pendingDeletes.has(e.id)),...localPending]).sort((a,b)=>b.date.localeCompare(a.date));
   // Save the journal before updating acknowledgements. A retry after interruption is safe because IDs are unique.
   if(!write(keys.journal,journal))throw new Error('Local cache could not be saved');
   syncState.known=[...ack];
-  const tombstones=new Set(remote.deleted);
   syncState.pendingDeletes=syncState.pendingDeletes.filter(id=>!tombstones.has(id));
   if(syncState.profileStamp===profileStamp){
    if(remote.profile){
@@ -81,7 +92,7 @@ async function syncNow(){
   if(!persistSync())throw new Error('Local sync state could not be saved');
   selected=new Set([...selected].filter(id=>journal.some(e=>e.id===id)));
   renderJournal();
-  const hasPending=journal.some(e=>!ack.has(e.id))||syncState.pendingDeletes.length||syncState.profileStamp!==null;
+  const hasPending=journal.some(e=>!ack.has(e.id))||syncState.pendingDeletes.length||syncState.pendingRatings.length||syncState.profileStamp!==null;
   if(hasPending)syncAgain=true;
   syncIndicator(hasPending?'Changes waiting to sync…':'Synced to your private journal',hasPending?'working':'ok');
  }catch(err){syncIndicator('Not synced · saved locally. '+(err.message==='Sign in required'?'Sign in to sync.':'Retry when connected.'),'error');if(lastSavedBrew&&receiptState!=='synced')showReceiptSync('error')}
@@ -196,6 +207,14 @@ $('toggle').addEventListener('click',()=>{if(started===null){if(!recipe())return
 function resetTimer(){started=null;elapsed=0;$('toggle').textContent='Start brew';tick()}
 $('reset').addEventListener('click',resetTimer);
 for(const b of document.querySelectorAll('[data-flavor]')){b.setAttribute('aria-pressed','false');b.addEventListener('click',()=>{const f=b.dataset.flavor;if(flavors.has(f))flavors.delete(f);else flavors.add(f);b.setAttribute('aria-pressed',String(flavors.has(f)))})}
+function setCupRating(value){
+ const score=scoreValue(value);$('cupRating').value=score===null?'':String(score);
+ $('ratingSummary').textContent=score===null?'Not rated yet':score+' / 10';
+ $('clearRating').hidden=score===null;
+ for(const b of document.querySelectorAll('[data-rating]'))b.setAttribute('aria-pressed',String(score!==null&&Number(b.dataset.rating)===score));
+}
+for(const b of document.querySelectorAll('[data-rating]'))b.addEventListener('click',()=>setCupRating(Number(b.dataset.rating)));
+$('clearRating').addEventListener('click',()=>setCupRating(null));
 function showStatus(text, bad=false){$('saveStatus').textContent=text;$('saveStatus').classList.toggle('error',bad)}
 function showReceiptSync(state){
  if(!lastSavedBrew||receiptState===state)return;
@@ -213,7 +232,7 @@ function clearSaveReceipt(){
 }
 function displaySaveReceipt(entry){
  lastSavedBrew=entry;receiptState=null;
- $('receiptDetails').textContent=entry.coffee+' · '+entry.dose+' g / '+entry.water+' g';
+ $('receiptDetails').textContent=entry.coffee+' · '+entry.dose+' g / '+entry.water+' g'+(scoreValue(entry.rating)===null?'':' · '+entry.rating+'/10');
  $('saveReceipt').hidden=false;
  $('saveBrew').dataset.saved='true';$('saveLabel').textContent='Brew logged';$('saveSymbol').textContent='✓';
  showStatus('');showReceiptSync('pending');
@@ -228,19 +247,19 @@ function saveBrew(){
  let duration=Math.floor(getElapsed()/1000);const override=$('manualTime').value.trim();
  if(override){const m=/^(\d{1,3}):([0-5]\d)$/.exec(override);if(!m){showStatus('Enter brew time as minutes:seconds, e.g. 3:30.',true);$('manualTime').focus();return}duration=Number(m[1])*60+Number(m[2])}
  if(started!==null){elapsed=getElapsed();started=null;$('toggle').textContent='Resume brew';tick()}
- const entry={id:globalThis.crypto?.randomUUID?.()||String(Date.now())+'-'+Math.random().toString(36).slice(2),date:new Date().toISOString(),...c,...r,duration:duration||null,flavors:[...flavors],notes:$('taste').value.trim()};
+ const entry={id:globalThis.crypto?.randomUUID?.()||String(Date.now())+'-'+Math.random().toString(36).slice(2),date:new Date().toISOString(),...c,...r,duration:duration||null,rating:normalizeRating($('cupRating').value),flavors:[...flavors],notes:$('taste').value.trim()};
  const next=[entry,...journal];
  if(!write(keys.journal,next)){showStatus('Your browser could not save this entry. Check local storage and try again.',true);return}
  journal=next;saveLock=true;$('saveBrew').disabled=true;
- displaySaveReceipt(entry);saveProfile();renderJournal();queueSync(0);
+ displaySaveReceipt(entry);setCupRating(null);saveProfile();renderJournal();queueSync(0);
  setTimeout(()=>{saveLock=false;$('saveBrew').disabled=false;if(lastSavedBrew?.id===entry.id){$('saveBrew').removeAttribute('data-saved');$('saveLabel').textContent='Log another brew';$('saveSymbol').textContent='+'}},1800);
 }
 $('saveBrew').addEventListener('click',saveBrew);
-$('viewSavedBrew').addEventListener('click',()=>{$('journalSearch').value='';navigate('journal')});
+$('viewSavedBrew').addEventListener('click',()=>{$('journalSearch').value='';$('journalSort').value='newest';navigate('journal')});
 $('retryReceiptSync').addEventListener('click',()=>queueSync(0));
 // Clear the receipt when intentionally preparing a different brew, but never on background sync.
 $('brewView').addEventListener('input',event=>{if(event.target.matches('input,select,textarea'))clearSaveReceipt()});
-$('brewView').addEventListener('click',event=>{if(event.target.closest('[data-dose],[data-flavor],.recent-coffee,#newCoffee,#grindFiner,#grindCoarser,#toggle,#reset'))clearSaveReceipt()});
+$('brewView').addEventListener('click',event=>{if(event.target.closest('[data-dose],[data-flavor],[data-rating],.recent-coffee,#clearRating,#newCoffee,#grindFiner,#grindCoarser,#toggle,#reset'))clearSaveReceipt()});
 function element(tag,text,cls){const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(cls)el.className=cls;return el}
 const shortTime=s=>s==null?'Time not logged':fmtMillis(s*1000);
 function brewMetrics(e){return [e.dose+' g / '+e.water+' g','1:'+e.ratio,notation(e.clicks),e.temp!=null?e.temp+'°C':null,e.duration!=null?shortTime(e.duration):null].filter(Boolean)}
@@ -258,20 +277,44 @@ function loadBrew(e){
  for(const id of coffeeFields)$(id).value=e[id]||'';
  for(const id of ['dose','ratio','clicks'])$(id).value=e[id];$('temperature').value=e.temp??'';
  const plan=Brewing.planValid(e)?e:Brewing.DEFAULT_PLAN;for(const id of ['pourCount','bloomWait','pourInterval'])$(id).value=plan[id];syncDialFromClicks();
- $('taste').value='';$('manualTime').value='';flavors.clear();
+ $('taste').value='';$('manualTime').value='';setCupRating(null);flavors.clear();
  for(const b of document.querySelectorAll('[data-flavor]'))b.setAttribute('aria-pressed','false');
  clearSaveReceipt();resetTimer();renderRecipe();renderBean();saveProfile();showStatus('Recipe loaded for a new cup.');navigate('brew')
 }
 function deleteBrew(e){
  if(!window.confirm('Delete this brew from your journal?'))return;
  const next=journal.filter(x=>x.id!==e.id);const previous=[...syncState.pendingDeletes];syncState.pendingDeletes=[...new Set([...previous,e.id])];if(!persistSync()){syncState.pendingDeletes=previous;window.alert('Could not queue the deletion.');return}if(!write(keys.journal,next)){syncState.pendingDeletes=previous;persistSync();window.alert('Could not delete this entry.');return}
- journal=next;if(lastSavedBrew?.id===e.id)clearSaveReceipt();selected.delete(e.id);renderJournal();queueSync(0)
+ journal=next;if(lastRatingEdit?.id===e.id){lastRatingEdit=null;$('ratingJournalStatus').textContent=''}if(lastSavedBrew?.id===e.id)clearSaveReceipt();selected.delete(e.id);renderJournal();queueSync(0)
+}
+function updateRating(id,rating){
+ const e=journal.find(e=>e.id===id);if(!e)return;
+ const prior=syncState.pendingRatings;
+ syncState.pendingRatings=[...prior.filter(r=>r.id!==id),{id,rating}];
+ if(!persistSync()){syncState.pendingRatings=prior;$('ratingJournalStatus').textContent='Could not save the score. Please try again.';renderJournal();return}
+ journal=journal.map(e=>e.id===id?{...e,rating}:e);
+ if(lastSavedBrew?.id===id)clearSaveReceipt();
+ lastRatingEdit={id,rating};
+ $('ratingJournalStatus').textContent=rating===null?'Score cleared.':'Score saved on this device: '+rating+'/10.';
+ renderJournal();queueSync(0)
+}
+function ratingSelect(e){
+ const label=element('label',undefined,'journal-rating');
+ label.append(element('span','Cup score'));
+ const select=element('select');select.setAttribute('aria-label','Cup score for '+e.coffee+' brewed '+dateText(e));
+ const empty=element('option','Not rated');empty.value='';select.append(empty);
+ for(let i=0;i<=10;i++){const option=element('option',i+' / 10');option.value=String(i);select.append(option)}
+ const rating=scoreValue(e.rating);select.value=rating===null?'':String(rating);
+ label.dataset.rated=String(rating!==null);
+ select.addEventListener('change',()=>updateRating(e.id,normalizeRating(select.value)));label.append(select);return label
+}
+function sortBrews(entries,order){
+ return [...entries].sort((a,b)=>order==='highest'?((scoreValue(b.rating)??-1)-(scoreValue(a.rating)??-1)||b.date.localeCompare(a.date)):b.date.localeCompare(a.date))
 }
 function renderJournal(){
  renderRecentCoffees();
  $('count').textContent=journal.length;
  const query=$('journalSearch').value.trim().toLowerCase();
- const visible=journal.filter(e=>[e.brand,e.coffee,e.variety,e.roast,e.process].join(' ').toLowerCase().includes(query));
+ const visible=sortBrews(journal.filter(e=>[e.brand,e.coffee,e.variety,e.roast,e.process].join(' ').toLowerCase().includes(query)),$('journalSort').value);
  const list=$('journalList');list.replaceChildren();
  if(!visible.length){const empty=element('div',undefined,'empty');empty.append(element('h2',query?'No matching brews':'Your first cup awaits'),element('p',query?'Try another coffee or roaster.':'Log a brew to start building your coffee history.'));list.append(empty)}
  for(const e of visible){
@@ -280,21 +323,21 @@ function renderJournal(){
   const metrics=element('div',undefined,'metrics');for(const m of brewMetrics(e))metrics.append(element('span',m));body.append(metrics);
   if(Array.isArray(e.pours)&&e.pours.length)body.append(element('p',e.pourCount+' planned pours · '+e.bloomWait+'s bloom'+(e.pourCount>2?' · '+e.pourInterval+'s apart':''),'meta'));
   if(e.flavors?.length)body.append(element('p',e.flavors.join(' · '),'meta'));if(e.notes)body.append(element('p',e.notes,'tasting-note'));
-  const buttons=element('div',undefined,'journal-actions');const compare=addButton(selected.has(e.id)?'Selected':'Compare',()=>setCompare(e.id));compare.setAttribute('aria-pressed',String(selected.has(e.id)));buttons.append(compare,addButton('Repeat',()=>loadBrew(e)),addButton('Delete',()=>deleteBrew(e),'delete'));card.append(body,buttons);list.append(card)
+  const buttons=element('div',undefined,'journal-actions');const compare=addButton(selected.has(e.id)?'Selected':'Compare',()=>setCompare(e.id));compare.setAttribute('aria-pressed',String(selected.has(e.id)));buttons.append(compare,addButton('Repeat',()=>loadBrew(e)),addButton('Delete',()=>deleteBrew(e),'delete'));const side=element('div',undefined,'journal-side');side.append(ratingSelect(e),buttons);card.append(body,side);list.append(card)
  }
  const compare=$('compareGrid');compare.replaceChildren();const picked=[...selected].map(id=>journal.find(e=>e.id===id)).filter(Boolean);
  $('comparison').hidden=picked.length===0;
- if(picked.length)for(let i=0;i<2;i++){const e=picked[i],cell=element('div',undefined,'compare-cell');cell.append(element('span','CUP '+['A','B'][i],'kicker'));if(e){cell.append(element('h3',e.coffee),element('p',e.brand+' · '+beanDetails(e)),element('p',brewMetrics(e).join(' · '),'metrics'),element('p',pourDescription(e)),element('p',e.flavors?.join(' · ')||'No flavor tags'),element('p',e.notes||'No tasting notes'))}else cell.append(element('p','Select another brew below.'));compare.append(cell)}
+ if(picked.length)for(let i=0;i<2;i++){const e=picked[i],cell=element('div',undefined,'compare-cell');cell.append(element('span','CUP '+['A','B'][i],'kicker'));if(e){cell.append(element('h3',e.coffee),element('p',scoreValue(e.rating)===null?'Cup score · Not rated':'Cup score · '+e.rating+' / 10','compare-rating'),element('p',e.brand+' · '+beanDetails(e)),element('p',brewMetrics(e).join(' · '),'metrics'),element('p',pourDescription(e)),element('p',e.flavors?.join(' · ')||'No flavor tags'),element('p',e.notes||'No tasting notes'))}else cell.append(element('p','Select another brew below.'));compare.append(cell)}
  $('export').disabled=journal.length===0;
  for(const [id,prop] of [['brandOptions','brand'],['coffeeOptions','coffee']]){const dl=$(id);dl.replaceChildren();for(const v of new Set(journal.map(e=>e[prop]).filter(Boolean))){const opt=document.createElement('option');opt.value=v;dl.append(opt)}}
 }
 $('clearCompare').addEventListener('click',()=>{selected.clear();renderJournal()});
-$('journalSearch').addEventListener('input',renderJournal);
+$('journalSearch').addEventListener('input',renderJournal);$('journalSort').addEventListener('change',renderJournal);
 function navigate(view){const brew=view!=='journal';$('brewView').hidden=!brew;$('journalView').hidden=brew;for(const [id,active] of [['navBrew',brew],['navJournal',!brew]]){if(active)$(id).setAttribute('aria-current','page');else $(id).removeAttribute('aria-current')}if(!brew)renderJournal();if(location.hash!==(brew?'#brew':'#journal'))history.replaceState(null,'',brew?'#brew':'#journal');window.scrollTo({top:0,behavior:'instant'})}
-$('navBrew').addEventListener('click',()=>navigate('brew'));$('newBrew').addEventListener('click',()=>{clearSaveReceipt();navigate('brew')});$('navJournal').addEventListener('click',()=>navigate('journal'));window.addEventListener('hashchange',()=>navigate(location.hash==='#journal'?'journal':'brew'));
+$('navBrew').addEventListener('click',()=>navigate('brew'));$('newBrew').addEventListener('click',()=>{clearSaveReceipt();setCupRating(null);navigate('brew')});$('navJournal').addEventListener('click',()=>navigate('journal'));window.addEventListener('hashchange',()=>navigate(location.hash==='#journal'?'journal':'brew'));
 $('export').addEventListener('click',()=>{
  const csvEscape=v=>{let s=String(v??'');if(/^[=+\-@\t\r]/.test(s))s="'"+s;return '"'+s.replaceAll('"','""')+'"'};
- const fields=['date','brand','coffee','roast','process','variety','dose','water','ratio','clicks','dial','temp','duration','bloom','middle','pourCount','bloomWait','pourInterval','pours','flavors','notes'];
+ const fields=['date','brand','coffee','roast','process','variety','dose','water','ratio','clicks','dial','temp','duration','bloom','middle','pourCount','bloomWait','pourInterval','pours','rating','flavors','notes'];
  const rows=[fields,...journal.map(e=>fields.map(k=>k==='dial'?notation(e.clicks):k==='flavors'?e.flavors?.join('; '):k==='pours'?e.pours?.map(p=>guideTime(p.at)+' '+p.target+'g').join('; '):e[k]))];
  const data=rows.map(row=>row.map(csvEscape).join(',')).join('\r\n');
  const url=URL.createObjectURL(new Blob([data],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='stagon-brew-journal.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)

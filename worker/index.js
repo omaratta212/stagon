@@ -5,6 +5,7 @@ const permittedProcesses=['','Washed','Natural','Honey','Anaerobic','Other'];
 const text=(value,max)=>typeof value==='string'&&value.length<=max;
 const idValid=id=>typeof id==='string'&&/^[\w-]{1,100}$/.test(id);
 function number(value,min,max,step=1){return Number.isFinite(value)&&value>=min&&value<=max&&Math.abs(value/step-Math.round(value/step))<1e-8}
+const validRating=value=>value===null||number(value,0,10);
 function validatedEntry(e){
  if(!e||!idValid(e.id)||!text(e.date,32)||!Number.isFinite(Date.parse(e.date))||
  !text(e.brand,80)||!e.brand.trim()||!text(e.coffee,100)||!e.coffee.trim()||
@@ -12,13 +13,14 @@ function validatedEntry(e){
  !Brewing.validNumber(e.dose,5,60,.1)||!number(e.ratio,12,20,.5)||!number(e.clicks,1,200)||
  (e.temp!==null&&!number(e.temp,70,100))||
  (e.duration!==null&&!number(e.duration,0,86400))||
+ (e.rating!==undefined&&!validRating(e.rating))||
  !Array.isArray(e.flavors)||e.flavors.length>6||!e.flavors.every(f=>permittedFlavors.includes(f))||!text(e.notes,1000))return null;
  const hasPlan=['pourCount','bloomWait','pourInterval'].some(k=>e[k]!==undefined);
  if(hasPlan&&!Brewing.planValid(e))return null;
  const guide=hasPlan?{pourCount:e.pourCount,bloomWait:e.bloomWait,pourInterval:e.pourInterval}:Brewing.DEFAULT_PLAN;
  const plan=Brewing.makePlan(e.dose,e.ratio,guide);
  if(!plan)return null;
- return {id:e.id,date:new Date(e.date).toISOString(),brand:e.brand,coffee:e.coffee,roast:e.roast,process:e.process,variety:e.variety,dose:e.dose,ratio:e.ratio,clicks:e.clicks,temp:e.temp,water:plan.water,bloom:plan.bloom,middle:plan.middle,...(hasPlan?{...guide,pours:plan.pours}:{}),duration:e.duration,flavors:[...new Set(e.flavors)],notes:e.notes};
+ return {id:e.id,date:new Date(e.date).toISOString(),brand:e.brand,coffee:e.coffee,roast:e.roast,process:e.process,variety:e.variety,dose:e.dose,ratio:e.ratio,clicks:e.clicks,temp:e.temp,water:plan.water,bloom:plan.bloom,middle:plan.middle,...(hasPlan?{...guide,pours:plan.pours}:{}),duration:e.duration,rating:e.rating??null,flavors:[...new Set(e.flavors)],notes:e.notes};
 }
 function validatedProfile(p){
  if(!p||typeof p!=='object')return null;
@@ -45,8 +47,12 @@ async function apply(request,db,user){
  let body;try{body=JSON.parse(raw)}catch{return json({error:'Invalid JSON'},400)}
  if(!body||!Array.isArray(body.entries)||!Array.isArray(body.deleted)||body.entries.length>50||body.deleted.length>50)return json({error:'Invalid batch'},400);
  const entries=body.entries.map(validatedEntry);if(entries.some(e=>!e)||body.deleted.some(id=>!idValid(id)))return json({error:'Invalid brew record'},400);
+ const ratings=body.ratings===undefined?[]:body.ratings;
+ if(!Array.isArray(ratings)||ratings.length>50||ratings.some(r=>!r||!idValid(r.id)||!validRating(r.rating)))return json({error:'Invalid cup score'},400);
  const statements=[];
  for(const entry of entries)statements.push(db.prepare('INSERT OR IGNORE INTO brews(user_id,id,created_at,payload,deleted) VALUES(?,?,?,?,0)').bind(user,entry.id,entry.date,JSON.stringify(entry)));
+ // Scores can be revised without altering immutable recipe data. No update can recreate a deleted log.
+ for(const r of ratings)statements.push(db.prepare("UPDATE brews SET payload=json_set(payload,'$.rating',?) WHERE user_id=? AND id=? AND deleted=0").bind(r.rating,user,r.id));
  // A deletion is an immutable tombstone: late imports from another device cannot recreate a deleted brew.
  for(const id of new Set(body.deleted))statements.push(db.prepare('INSERT INTO brews(user_id,id,created_at,payload,deleted) VALUES(?,?,?,NULL,1) ON CONFLICT(user_id,id) DO UPDATE SET deleted=1,payload=NULL').bind(user,id,new Date().toISOString()));
  if(body.profile!==null&&body.profile!==undefined){

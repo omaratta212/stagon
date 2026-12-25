@@ -187,3 +187,26 @@ html{scroll-behavior:smooth}
 [data-theme=dark] .receipt-sync{color:#c0d1b5}
 [data-theme=dark] .save-receipt[data-sync=error] .receipt-sync{color:#e6b88d}
 #saveStatus:empty{display:none}
+
+/* Optional cup score. Explicit zero is distinct from an unrated cup. */
+.rating-control{border:0;padding:0;margin:0 0 17px;min-width:0}
+.rating-control legend{font-weight:650;font-size:14px;padding:0}
+.rating-heading{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:32px;margin:4px 0 8px}
+#ratingSummary{font-weight:750;font-size:18px;color:var(--olive);font-variant-numeric:tabular-nums}
+#clearRating{min-height:34px;font-size:13px}
+.rating-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px}
+.rating-grid button{border:1px solid var(--border);border-radius:9px;min-height:44px;background:transparent;font-size:16px;font-weight:650;font-variant-numeric:tabular-nums}
+.rating-grid button[aria-pressed=true]{border-color:#758851;background:#e1e8cf;color:#304327}
+.rating-scale{display:flex;justify-content:space-between;gap:8px;color:var(--muted);font-size:12px;margin-top:7px}
+[data-theme=dark] .rating-grid button[aria-pressed=true]{background:#405535;border-color:#8ca872;color:#e8f3d7}
+.sort-label{width:165px;flex-shrink:0}
+.journal-side{display:flex;flex-direction:column;align-items:flex-end;gap:10px}
+.journal-rating{display:flex;align-items:center;gap:8px;white-space:nowrap;color:var(--muted)}
+.journal-rating select{width:auto;min-width:112px;font-size:15px;margin:0;font-weight:750;color:var(--ink);min-height:42px}
+.journal-rating[data-rated=true] select{background-color:#e8eed9;border-color:#b3c398;color:#354829}
+[data-theme=dark] .journal-rating[data-rated=true] select{background-color:#34482e;border-color:#5c794e;color:#def0c9}
+.compare-rating{color:var(--olive);font-weight:750;font-size:16px}
+#ratingJournalStatus:empty{display:none}
+@media(max-width:760px){.sort-label{width:100%}.journal-side{align-items:flex-start}.journal-rating select{min-height:44px}}
+
+@media(min-width:761px){.journal-side{min-width:220px}}

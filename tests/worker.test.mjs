@@ -54,9 +54,9 @@ test('SEO for anonymous page; authenticated app cannot be indexed; PNG assets wo
 
 test('theme and interactive recipe preview are served in both routes',async()=>{
  const home='https://stagon.test/';const landing=await (await worker.fetch(new Request(home),{})).text();
- assert.match(landing,/data-theme-toggle/);assert.match(landing,/theme.js\?v=7/);assert.match(landing,/data-demo-dose="12"/);assert.match(landing,/landing.js\?v=7/);
+ assert.match(landing,/data-theme-toggle/);assert.match(landing,/theme.js\?v=8/);assert.match(landing,/data-demo-dose="12"/);assert.match(landing,/landing.js\?v=8/);
  const account=await (await worker.fetch(new Request(home,{headers:{'oai-authenticated-user-id':'owner','oai-authenticated-user-email':'owner@example.test'}}),{})).text();assert.match(account,/data-theme-toggle/);assert.doesNotMatch(account,/data-demo-dose/);
- for(const path of ['theme.js?v=7','landing.js?v=7']){const response=await worker.fetch(new Request(home+path),{});assert.equal(response.status,200);assert.match(response.headers.get('content-type'),/javascript/)}
+ for(const path of ['theme.js?v=8','landing.js?v=8']){const response=await worker.fetch(new Request(home+path),{});assert.equal(response.status,200);assert.match(response.headers.get('content-type'),/javascript/)}
 });
 
 test('33g recipes and customized four-pour guidance persist across devices',async()=>{
@@ -82,7 +82,7 @@ test('authenticated app exposes recent coffees, larger presets, editable dial an
  const home='https://stagon.test/';const auth=await (await worker.fetch(new Request(home,{headers:{'oai-authenticated-user-id':'owner','oai-authenticated-user-email':'owner@example.test'}}),{})).text();
  for(const name of ['recentCoffeeList','dialInput','grindFiner','grindCoarser','pourCount','bloomWait','pourInterval','pourList'])assert.ok(auth.includes('id="'+name+'"'));
  assert.match(auth,/data-dose="33"/);assert.match(auth,/max="60"/);
- const asset=await worker.fetch(new Request(home+'brewing.js?v=7'),{});assert.equal(asset.status,200);assert.match(await asset.text(),/parseDial/)
+ const asset=await worker.fetch(new Request(home+'brewing.js?v=8'),{});assert.equal(asset.status,200);assert.match(await asset.text(),/parseDial/)
 });
 
 test('signed-in brew logger provides a live confirmation and journal shortcut',async()=>{
@@ -92,4 +92,26 @@ test('signed-in brew logger provides a live confirmation and journal shortcut',a
  assert.match(html,/id="saveReceipt"[^>]*hidden/);
  assert.match(html,/Brew logged successfully/);
  assert.match(html,/id="saveAnnouncement"[^>]*role="status"/);
+});
+
+test('optional 0–10 scores persist and can be edited for existing brews without changing recipes',async()=>{
+ const {call,DB}=harness();
+ assert.equal((await call('/api/sync','owner',{entries:[sample,{...sample,id:'zero',rating:0},{...sample,id:'ten',rating:10}],deleted:[]})).status,200);
+ let {data}=await call('/api/state','owner');const byId=id=>data.entries.find(e=>e.id===id);
+ assert.equal(byId('cup-1').rating,null);assert.equal(byId('zero').rating,0);assert.equal(byId('ten').rating,10);
+ assert.equal((await call('/api/sync','owner',{entries:[],deleted:[],ratings:[{id:'cup-1',rating:9},{id:'zero',rating:null}]})).status,200);
+ data=(await call('/api/state','owner')).data;assert.equal(byId('cup-1').rating,9);assert.equal(byId('cup-1').dose,12);assert.equal(byId('zero').rating,null);
+ await call('/api/sync','owner',{entries:[sample],deleted:[]});data=(await call('/api/state','owner')).data;assert.equal(byId('cup-1').rating,9);
+ await call('/api/sync','other',{entries:[],deleted:[],ratings:[{id:'cup-1',rating:2}]});data=(await call('/api/state','owner')).data;assert.equal(byId('cup-1').rating,9);assert.equal((await call('/api/state','other')).data.entries.length,0);
+ await call('/api/sync','owner',{entries:[],deleted:['cup-1']});await call('/api/sync','owner',{entries:[],deleted:[],ratings:[{id:'cup-1',rating:10}]});assert.ok((await call('/api/state','owner')).data.deleted.includes('cup-1'));DB.close();
+});
+test('ratings reject invalid values and the authenticated app offers all eleven scores',async()=>{
+ const {call,DB}=harness();
+ for(const rating of [-1,11,1.5,'9',{},false]){
+  assert.equal((await call('/api/sync','owner',{entries:[{...sample,rating}],deleted:[]})).status,400);
+  assert.equal((await call('/api/sync','owner',{entries:[],deleted:[],ratings:[{id:sample.id,rating}]})).status,400);
+ }
+ const home='https://stagon.test/';const html=await (await worker.fetch(new Request(home,{headers:{'oai-authenticated-user-id':'owner','oai-authenticated-user-email':'owner@example.test'}}),{})).text();
+ for(let score=0;score<=10;score++)assert.ok(html.includes('data-rating="'+score+'"'));
+ assert.match(html,/id="journalSort"/);assert.match(html,/Highest rated/);DB.close()
 });
