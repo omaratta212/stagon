@@ -2,9 +2,12 @@
 
 Stagon (σταγών, Ancient Greek for “a drop”) is a coffee-specific V60 brewing journal. Dial in a small test brew, track the coffee and grind setting, and compare the cups that work.
 
+[Open the live Stagon app](https://the-small-cup-v60.lacybluff128.chatgpt.site/)
+
 **Features**
 - One-tap recent coffees, 5–60 g recipe scaling, direct K-Ultra dial input and click nudges
 - Brew stopwatch, configurable 2–6 pour guidance, bloom/pour timings, flavor tags and repeatable recipes
+- Immediate brew-save confirmation with per-entry sync status and journal shortcut
 - Private, searchable brew history with side-by-side comparison and CSV export
 - Cloudflare D1 (SQLite) persistence with offline local caching and automatic sync
 - Multi-user sign-in, with journal/profile data isolated by authenticated account

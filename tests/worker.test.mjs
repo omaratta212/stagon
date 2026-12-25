@@ -54,9 +54,9 @@ test('SEO for anonymous page; authenticated app cannot be indexed; PNG assets wo
 
 test('theme and interactive recipe preview are served in both routes',async()=>{
  const home='https://stagon.test/';const landing=await (await worker.fetch(new Request(home),{})).text();
- assert.match(landing,/data-theme-toggle/);assert.match(landing,/theme.js\?v=6/);assert.match(landing,/data-demo-dose="12"/);assert.match(landing,/landing.js\?v=6/);
+ assert.match(landing,/data-theme-toggle/);assert.match(landing,/theme.js\?v=7/);assert.match(landing,/data-demo-dose="12"/);assert.match(landing,/landing.js\?v=7/);
  const account=await (await worker.fetch(new Request(home,{headers:{'oai-authenticated-user-id':'owner','oai-authenticated-user-email':'owner@example.test'}}),{})).text();assert.match(account,/data-theme-toggle/);assert.doesNotMatch(account,/data-demo-dose/);
- for(const path of ['theme.js?v=6','landing.js?v=6']){const response=await worker.fetch(new Request(home+path),{});assert.equal(response.status,200);assert.match(response.headers.get('content-type'),/javascript/)}
+ for(const path of ['theme.js?v=7','landing.js?v=7']){const response=await worker.fetch(new Request(home+path),{});assert.equal(response.status,200);assert.match(response.headers.get('content-type'),/javascript/)}
 });
 
 test('33g recipes and customized four-pour guidance persist across devices',async()=>{
@@ -82,5 +82,14 @@ test('authenticated app exposes recent coffees, larger presets, editable dial an
  const home='https://stagon.test/';const auth=await (await worker.fetch(new Request(home,{headers:{'oai-authenticated-user-id':'owner','oai-authenticated-user-email':'owner@example.test'}}),{})).text();
  for(const name of ['recentCoffeeList','dialInput','grindFiner','grindCoarser','pourCount','bloomWait','pourInterval','pourList'])assert.ok(auth.includes('id="'+name+'"'));
  assert.match(auth,/data-dose="33"/);assert.match(auth,/max="60"/);
- const asset=await worker.fetch(new Request(home+'brewing.js?v=6'),{});assert.equal(asset.status,200);assert.match(await asset.text(),/parseDial/)
+ const asset=await worker.fetch(new Request(home+'brewing.js?v=7'),{});assert.equal(asset.status,200);assert.match(await asset.text(),/parseDial/)
+});
+
+test('signed-in brew logger provides a live confirmation and journal shortcut',async()=>{
+ const response=await worker.fetch(new Request('https://stagon.test/',{headers:{'oai-authenticated-user-id':'owner','oai-authenticated-user-email':'owner@example.test'}}),{});
+ const html=await response.text();
+ for(const id of ['saveReceipt','saveLabel','receiptDetails','receiptSync','viewSavedBrew','retryReceiptSync','saveAnnouncement'])assert.ok(html.includes('id="'+id+'"'));
+ assert.match(html,/id="saveReceipt"[^>]*hidden/);
+ assert.match(html,/Brew logged successfully/);
+ assert.match(html,/id="saveAnnouncement"[^>]*role="status"/);
 });
